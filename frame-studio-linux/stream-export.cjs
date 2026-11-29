@@ -27,6 +27,9 @@ async function buildClipAudio(clip, ctx) {
   let probe;
   try { probe = await probeMedia(clip.path, { ffprobePath, signal, onProcess }); }
   catch (error) { if (error?.code === 'EXPORT_CANCELED') throw error; warnings.push(`"${name}": could not read the file (${String(error.message).split('\n')[0]}), audio skipped.`); return null; }
+  const audioStream = probe.streams.find(s => s.codec_type === 'audio');
+  const accurateTrimCodecs = new Set(['mp3', 'opus', 'aac', 'vorbis']);
+  const needsAccurateTrim = accurateTrimCodecs.has(String(audioStream?.codec_name || '').toLowerCase());
   if (!probe.streams.some(s => s.codec_type === 'audio')) {
     if (clip.kind === 'audio') warnings.push(`"${name}": no audio stream found, skipped.`);
     return null;
@@ -41,8 +44,9 @@ async function buildClipAudio(clip, ctx) {
   const remapSegments = Array.isArray(clip.timeRemap) && clip.timeRemap.length ? buildRemapAudioSegments({ inPoint, outPoint, clipDuration, timeRemap: clip.timeRemap }) : null;
   const hasVolumeKeys = Array.isArray(clip.volumeKeyframes) && clip.volumeKeyframes.length > 0;
   const volumeFilter = hasVolumeKeys ? `volume='${volumeAutomationExpression(clip.volume ?? 100, clip.volumeKeyframes, clipDuration)}':eval=frame` : `volume=${gain.toFixed(4)}`;
-  const fadeIn = Math.max(0, Math.min(clipDuration, n(clip.fadeIn)));
-  const fadeOut = Math.max(0, Math.min(clipDuration, n(clip.fadeOut)));
+  const safetyFade = Math.min(0.0015, clipDuration / 2);
+  const fadeIn = Math.max(safetyFade, Math.max(0, Math.min(clipDuration, n(clip.fadeIn))));
+  const fadeOut = Math.max(safetyFade, Math.max(0, Math.min(clipDuration, n(clip.fadeOut))));
   const fades = [
     ...(fadeIn > 0.001 ? [`afade=t=in:st=0:d=${fadeIn.toFixed(6)}`] : []),
     ...(fadeOut > 0.001 ? [`afade=t=out:st=${Math.max(0, clipDuration - fadeOut).toFixed(6)}:d=${fadeOut.toFixed(6)}`] : [])
@@ -61,17 +65,23 @@ async function buildClipAudio(clip, ctx) {
         filters.push(`anullsrc=channel_layout=stereo:sample_rate=48000,atrim=duration=${part},asetpts=PTS-STARTPTS[${segLabel}]`);
       } else {
         const a = Math.min(segment.sourceStart, segment.sourceEnd), b = Math.max(segment.sourceStart, segment.sourceEnd);
-        const chain = [`[${input}:a:0]atrim=start=${a.toFixed(6)}:end=${b.toFixed(6)}`, 'asetpts=PTS-STARTPTS', ...(segment.reverse ? ['areverse'] : []), ...tempoFilters(segment.rate), `apad=pad_dur=${part}`, `atrim=duration=${part}`, 'asetpts=PTS-STARTPTS', 'aformat=sample_rates=48000:channel_layouts=stereo'];
+        const chain = [`[${input}:a:0]atrim=start=${a.toFixed(6)}:end=${b.toFixed(6)}`, 'asetpts=PTS-STARTPTS', ...(segment.reverse ? ['areverse'] : []), ...tempoFilters(segment.rate), `apad=pad_dur=${part}`, `atrim=duration=${part}`, 'asetpts=PTS-STARTPTS', 'aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo'];
         filters.push(`${chain.join(',')}[${segLabel}]`);
       }
     });
     const raw = `${label}_raw`;
     filters.push(labels.length === 1 ? `${labels[0]}anull[${raw}]` : `${labels.join('')}concat=n=${labels.length}:v=0:a=1[${raw}]`);
-    filters.push([`[${raw}]${volumeFilter}`, ...fades, ...tail].join(','));
+    filters.push([`[${raw}]${volumeFilter}`, ...fades, 'aresample=48000:async=1:first_pts=0', 'aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo', ...tail].join(','));
   } else {
-    // Seek in the input instead of decoding the whole file up to the clip: much faster on long sources.
-    inputArgs = ['-ss', inPoint.toFixed(6), '-t', (outPoint - inPoint).toFixed(6), '-i', clip.path];
-    filters.push([`[${input}:a:0]asetpts=PTS-STARTPTS`, ...tempoFilters(speed), volumeFilter, ...fades, ...tail].join(','));
+    // Decode compressed/VBR audio before trimming so packet seeking cannot expose encoder delay or padding.
+    if (needsAccurateTrim) {
+      inputArgs = ['-i', clip.path];
+      filters.push([`[${input}:a:0]atrim=start=${inPoint.toFixed(6)}:end=${outPoint.toFixed(6)}`, 'asetpts=PTS-STARTPTS', ...tempoFilters(speed), volumeFilter, ...fades, 'aresample=48000:async=1:first_pts=0', 'aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo', ...tail].join(','));
+    } else {
+      // Keep fast input seeking for formats without compressed-frame trim concerns.
+      inputArgs = ['-ss', inPoint.toFixed(6), '-t', (outPoint - inPoint).toFixed(6), '-i', clip.path];
+      filters.push([`[${input}:a:0]asetpts=PTS-STARTPTS`, ...tempoFilters(speed), volumeFilter, ...fades, 'aresample=48000:async=1:first_pts=0', 'aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo', ...tail].join(','));
+    }
   }
   return { inputArgs, filters, label };
 }

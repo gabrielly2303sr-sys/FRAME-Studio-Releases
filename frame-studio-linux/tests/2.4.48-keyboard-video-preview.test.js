@@ -16,12 +16,7 @@ function functionSource(source, name, nextName) {
   return end > start ? source.slice(start, end) : source.slice(start);
 }
 
-const buttonTargetSource = functionSource(html, 'isButtonActivationTarget', 'isSpaceEvent');
-const isButtonActivationTarget = vm.runInNewContext(`${buttonTargetSource};isButtonActivationTarget`);
-assert.equal(isButtonActivationTarget({ closest: selector => selector.includes('button') ? {} : null }), true);
-assert.equal(isButtonActivationTarget({ closest: () => null }), false);
-assert.ok(buttonTargetSource.includes("input[type='button']"), 'button inputs are guarded');
-assert.ok(!buttonTargetSource.includes(',input,'), 'plain text inputs remain editable with Space');
+assert.doesNotMatch(html, /function isButtonActivationTarget\(/, 'focused buttons must not bypass editor shortcuts');
 
 const dispatchSource = functionSource(html, 'dispatchShortcutKeyDown', 'suppressNativeSpaceActivation');
 const dispatchContext = {
@@ -35,15 +30,17 @@ const dispatchContext = {
   canonicalKey: event => event.key === ' ' ? 'Space' : event.key,
   normalizeHotkey: value => value,
   shortcuts: { play: 'Space' },
-  runShortcut: () => {},
-  hasOpenDialog: () => false
+  runShortcut: id => { dispatchContext.ran.push(id); },
+  hasOpenDialog: () => false,
+  ran: []
 };
 const dispatchShortcutKeyDown = vm.runInNewContext(`(${dispatchSource})`, dispatchContext);
 const focusedButton = { isButton: true };
 const spaceEvent = { key: ' ', code: 'Space', target: focusedButton };
 dispatchShortcutKeyDown(spaceEvent);
-assert.equal(spaceEvent.prevented, true, 'Space is suppressed on focused buttons');
+assert.equal(spaceEvent.prevented, true, 'Space suppresses native button activation');
 assert.equal(dispatchContext.spaceShortcutKeyHandled, true, 'the matching keyup is suppressed');
+assert.deepEqual(dispatchContext.ran, ['play'], 'Space still runs the configured editor shortcut when a button has focus');
 const enterEvent = { key: 'Enter', code: 'Enter', target: focusedButton };
 dispatchShortcutKeyDown(enterEvent);
 assert.equal(enterEvent.prevented, undefined, 'Enter remains native button activation');
@@ -51,11 +48,13 @@ assert.equal(enterEvent.prevented, undefined, 'Enter remains native button activ
 const scaleStart = html.indexOf('function effectPreviewScale(');
 const scaleEnd = html.indexOf('function scrubFrameKey(', scaleStart);
 assert.ok(scaleStart >= 0 && scaleEnd > scaleStart, 'video preview scale helper exists');
-const scaleContext = { offlineRendering: false, playing: true, previewQualityMode: 'full' };
+const scaleContext = { offlineRendering: false, playing: false, previewQualityMode: 'full' };
 vm.runInNewContext(`${html.slice(scaleStart, scaleEnd)}`, scaleContext);
 const props = { blur: 0, glow: 0, exposure: 0, gamma: 1, brightness: 100, contrast: 100, saturation: 100 };
 assert.equal(scaleContext.effectPreviewScale(props, 1920, 1080, 'text'), 1);
-assert.equal(scaleContext.effectPreviewScale(props, 1920, 1080, 'video'), 1, 'normal video preview retains full texture resolution');
+assert.equal(scaleContext.effectPreviewScale(props, 1920, 1080, 'video'), 1, 'paused video preview retains full texture resolution');
+scaleContext.playing = true;
+assert.ok(scaleContext.effectPreviewScale(props, 1920, 1080, 'video') < 1, 'playback restores the pixel budget to keep text overlays fluid');
 scaleContext.previewQualityMode = 'fast';
 assert.ok(scaleContext.effectPreviewScale(props, 1920, 1080, 'video') < 1, 'fast scrubbing may use its temporary lower-resolution path');
 

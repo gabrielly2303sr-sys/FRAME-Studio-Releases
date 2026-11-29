@@ -484,8 +484,9 @@ async function renderFrameSequenceToMp4(options = {}) {
     const volumeExpression = volumeAutomationExpression(clip.volume ?? 100, clip.volumeKeyframes, clipDuration);
     const hasVolumeKeys = Array.isArray(clip.volumeKeyframes) && clip.volumeKeyframes.length > 0;
     const volumeFilter = hasVolumeKeys ? `volume='${volumeExpression}':eval=frame` : `volume=${gain.toFixed(4)}`;
-    const fadeIn = Math.max(0, Math.min(clipDuration, Number(clip.fadeIn) || 0));
-    const fadeOut = Math.max(0, Math.min(clipDuration, Number(clip.fadeOut) || 0));
+    const safetyFade = Math.min(0.0015, clipDuration / 2);
+    const fadeIn = Math.max(safetyFade, Math.max(0, Math.min(clipDuration, Number(clip.fadeIn) || 0)));
+    const fadeOut = Math.max(safetyFade, Math.max(0, Math.min(clipDuration, Number(clip.fadeOut) || 0)));
     if (remapSegments?.length) {
       const segmentLabels = [];
       remapSegments.forEach((segment, segmentIndex) => {
@@ -500,7 +501,7 @@ async function renderFrameSequenceToMp4(options = {}) {
           const sourceTrim = `[${input}:a:0]atrim=start=${sourceStart.toFixed(6)}:end=${sourceEnd.toFixed(6)},asetpts=PTS-STARTPTS`;
           const direction = segment.reverse ? ['areverse'] : [];
           const tempo = tempoFilters(segment.rate);
-          const segmentFilters = [sourceTrim, ...direction, ...tempo, `apad=pad_dur=${partDuration}`, `atrim=duration=${partDuration}`, 'asetpts=PTS-STARTPTS', 'aformat=sample_rates=48000:channel_layouts=stereo'];
+          const segmentFilters = [sourceTrim, ...direction, ...tempo, `apad=pad_dur=${partDuration}`, `atrim=duration=${partDuration}`, 'asetpts=PTS-STARTPTS', 'aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo'];
           filters.push(`${segmentFilters.join(',')}[${segmentLabel}]`);
         }
       });
@@ -511,6 +512,8 @@ async function renderFrameSequenceToMp4(options = {}) {
         `[${rawLabel}]${volumeFilter}`,
         ...(fadeIn > 0.001 ? [`afade=t=in:st=0:d=${fadeIn.toFixed(6)}`] : []),
         ...(fadeOut > 0.001 ? [`afade=t=out:st=${Math.max(0, clipDuration - fadeOut).toFixed(6)}:d=${fadeOut.toFixed(6)}`] : []),
+        'aresample=48000:async=1:first_pts=0',
+        'aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo',
         `adelay=${Math.round(start * 1000)}|${Math.round(start * 1000)}`,
         `apad=pad_dur=${duration.toFixed(6)}`,
         `atrim=duration=${duration.toFixed(6)}[${label}]`
@@ -524,6 +527,8 @@ async function renderFrameSequenceToMp4(options = {}) {
         volumeFilter,
         ...(fadeIn > 0.001 ? [`afade=t=in:st=0:d=${fadeIn.toFixed(6)}`] : []),
         ...(fadeOut > 0.001 ? [`afade=t=out:st=${Math.max(0, clipDuration - fadeOut).toFixed(6)}:d=${fadeOut.toFixed(6)}`] : []),
+        'aresample=48000:async=1:first_pts=0',
+        'aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo',
         `adelay=${Math.round(start * 1000)}|${Math.round(start * 1000)}`,
         `apad=pad_dur=${duration.toFixed(6)}`,
         `atrim=duration=${duration.toFixed(6)}[${label}]`

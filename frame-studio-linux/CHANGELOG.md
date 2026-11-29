@@ -1,3 +1,17 @@
+# 2.4.49 — Keyboard, audio stability and timeline refinement
+
+**Keyboard**
+- The configured Space shortcut runs even when a toolbar button has focus; native button activation remains on Enter.
+
+**Audio**
+- MP3, Opus, AAC and Vorbis clips use decoded timestamp trimming instead of imprecise input-side seeking.
+- All audio paths are resampled and normalized to 48 kHz float stereo before mixing, including clips from different source rates and channel layouts.
+- 1.5 ms safety fades protect clip boundaries while preserving longer fades configured by the user.
+
+**Timeline & preview**
+- Trim-edge handles are slimmer and less prominent until hovered, keeping the true clip boundary easier to read.
+- Full-resolution video preview remains available while paused; playback restores its pixel budget so animated text and overlays stay fluid.
+
 # 2.4.48 — Keyboard & video preview quality
 
 **Keyboard**
